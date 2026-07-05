@@ -854,6 +854,46 @@ class FlowHighSRMLX(nn.Module):
         self.ode_method = ode_method
         self.upsampling_method = upsampling_method
         self.postproc = PostProcessingMLX()
+        self._compiled_sample = None
+        self._compiled_sample_options = None
+
+    def compile_sample(
+        self,
+        *,
+        time_steps: int = 1,
+        cond_scale: float = 1.0,
+        std_1: Optional[float] = None,
+        std_2: Optional[float] = None,
+        cfm_method: Optional[str] = None,
+        decode_to_audio: bool = True,
+    ) -> "FlowHighSRMLX":
+        cfm_method = self._resolve_cfm_method(cfm_method)
+        if cfm_method == "independent_cfm_mix":
+            raise ValueError("independent_cfm_mix uses data-dependent cutoff bins and cannot be compiled.")
+        std_1, std_2 = self._resolve_stds(cfm_method, std_1, std_2)
+        options = (
+            time_steps,
+            cond_scale,
+            std_1,
+            std_2,
+            cfm_method,
+            decode_to_audio,
+            self.ode_method,
+        )
+        self._compiled_sample_options = options
+        self._compiled_sample = mx.compile(
+            lambda cond, noise: self._sample_impl(
+                cond=cond,
+                noise=noise,
+                time_steps=time_steps,
+                cond_scale=cond_scale,
+                std_1=std_1,
+                std_2=std_2,
+                cfm_method=cfm_method,
+                decode_to_audio=decode_to_audio,
+            )
+        )
+        return self
 
     def sample(
         self,
@@ -867,14 +907,52 @@ class FlowHighSRMLX(nn.Module):
         noise: Optional[mx.array] = None,
         decode_to_audio: bool = True,
     ) -> mx.array:
-        cfm_method = cfm_method if cfm_method in {
+        cfm_method = self._resolve_cfm_method(cfm_method)
+        if cond.ndim == 2 or (cond.ndim == 3 and cond.shape[1] == 1):
+            cond = self.flowhigh.audio_enc_dec.encode(cond)
+        std_1, std_2 = self._resolve_stds(cfm_method, std_1, std_2)
+        noise = mx.random.normal(cond.shape) if noise is None else noise
+
+        options = (
+            time_steps,
+            cond_scale,
+            std_1,
+            std_2,
+            cfm_method,
+            decode_to_audio,
+            self.ode_method,
+        )
+        if (
+            self._compiled_sample is not None
+            and self._compiled_sample_options == options
+        ):
+            return self._compiled_sample(cond, noise)
+
+        return self._sample_impl(
+            cond=cond,
+            noise=noise,
+            time_steps=time_steps,
+            cond_scale=cond_scale,
+            std_1=std_1,
+            std_2=std_2,
+            cfm_method=cfm_method,
+            decode_to_audio=decode_to_audio,
+        )
+
+    def _resolve_cfm_method(self, cfm_method: Optional[str]) -> str:
+        return cfm_method if cfm_method in {
             "basic_cfm",
             "independent_cfm_adaptive",
             "independent_cfm_constant",
             "independent_cfm_mix",
         } else self.cfm_method
-        if cond.ndim == 2 or (cond.ndim == 3 and cond.shape[1] == 1):
-            cond = self.flowhigh.audio_enc_dec.encode(cond)
+
+    def _resolve_stds(
+        self,
+        cfm_method: str,
+        std_1: Optional[float],
+        std_2: Optional[float],
+    ) -> tuple[Optional[float], Optional[float]]:
         if cfm_method in {
             "independent_cfm_adaptive",
             "independent_cfm_constant",
@@ -882,7 +960,20 @@ class FlowHighSRMLX(nn.Module):
         }:
             std_1 = 1.0 if std_1 is None else std_1
             std_2 = self.sigma if std_2 is None else std_2
-        noise = mx.random.normal(cond.shape) if noise is None else noise
+        return std_1, std_2
+
+    def _sample_impl(
+        self,
+        *,
+        cond: mx.array,
+        noise: mx.array,
+        time_steps: int,
+        cond_scale: float,
+        std_1: Optional[float],
+        std_2: Optional[float],
+        cfm_method: str,
+        decode_to_audio: bool,
+    ) -> mx.array:
         if cfm_method == "basic_cfm":
             y = noise
         elif cfm_method in {"independent_cfm_adaptive", "independent_cfm_constant"}:
@@ -991,6 +1082,8 @@ class FlowHighSRMLX(nn.Module):
     def load_converted_weights(self, params: dict[str, Any]) -> None:
         self.flowhigh.update(params["flowhigh"])
         self.flowhigh.audio_enc_dec.vocoder.update(params["vocoder"])
+        self._compiled_sample = None
+        self._compiled_sample_options = None
         mx.eval(self.parameters())
 
     @classmethod

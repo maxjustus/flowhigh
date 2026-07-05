@@ -164,6 +164,36 @@ def test_flowhigh_sampler_matches_torch_independent_mix():
     assert max_abs(expected, actual) < 5e-6
 
 
+def test_compiled_sample_matches_eager():
+    _, mlx_model = small_flowhigh_pair()
+    wrapper = FlowHighSRMLX(flowhigh=mlx_model, ode_method="midpoint")
+    cond = mx.random.normal((2, 7, 8))
+    noise = mx.random.normal((2, 7, 8))
+
+    expected = wrapper.sample(
+        cond=cond,
+        noise=noise,
+        time_steps=2,
+        decode_to_audio=False,
+        cfm_method="basic_cfm",
+    )
+    wrapper.compile_sample(
+        time_steps=2,
+        decode_to_audio=False,
+        cfm_method="basic_cfm",
+    )
+    actual = wrapper.sample(
+        cond=cond,
+        noise=noise,
+        time_steps=2,
+        decode_to_audio=False,
+        cfm_method="basic_cfm",
+    )
+    mx.eval(expected, actual)
+
+    assert max_abs(expected, actual) < 2e-6
+
+
 def test_bigvgan_matches_torch():
     cfg = small_bigvgan_config()
     torch.manual_seed(4)

@@ -8,9 +8,9 @@ import torch
 from flowhigh.models import FLowHigh
 from flowhigh.models.bigvgan.env import AttrDict
 from flowhigh.models.bigvgan.models import BigVGAN
-from flowhigh.mlx import FLowHighMLX
+from flowhigh.mlx import FLowHighMLX, FlowHighSRMLX
 from flowhigh.mlx.convert import convert_bigvgan_state_dict, convert_flowhigh_state_dict
-from flowhigh.mlx.model import BigVGANMLX, default_bigvgan_config
+from flowhigh.mlx.model import BigVGANMLX, MelVocoMLX, default_bigvgan_config
 
 
 def sync_torch(device):
@@ -125,6 +125,82 @@ def benchmark_bigvgan(args):
     return device.type, torch_ms, mlx_ms
 
 
+def benchmark_mlx_sample_path(args):
+    cfg = default_bigvgan_config()
+    cfg["num_mels"] = args.mels
+    torch.manual_seed(9)
+    torch_flowhigh = FLowHigh(
+        dim_in=args.mels,
+        audio_enc_dec=None,
+        dim=args.dim,
+        depth=2,
+        dim_head=64,
+        heads=max(1, args.dim // 64),
+        conv_pos_embed_kernel_size=31,
+    ).eval()
+    torch_bigvgan = BigVGAN(AttrDict(cfg)).eval()
+    torch_bigvgan.remove_weight_norm()
+
+    vocoder = MelVocoMLX(config=cfg)
+    mlx_flowhigh = FLowHighMLX(
+        audio_enc_dec=vocoder,
+        dim_in=args.mels,
+        dim=args.dim,
+        depth=2,
+        dim_head=64,
+        heads=max(1, args.dim // 64),
+        conv_pos_embed_kernel_size=31,
+    )
+    mlx_flowhigh.update(convert_flowhigh_state_dict(torch_flowhigh.state_dict()))
+    vocoder.vocoder.update(convert_bigvgan_state_dict(torch_bigvgan.state_dict()))
+    wrapper = FlowHighSRMLX(mlx_flowhigh, ode_method="midpoint")
+    mx.eval(wrapper.parameters())
+
+    cond = mx.random.normal((args.batch, args.frames, args.mels))
+    noise = mx.random.normal((args.batch, args.frames, args.mels))
+
+    def eager():
+        out = wrapper.sample(
+            cond=cond,
+            noise=noise,
+            time_steps=1,
+            decode_to_audio=True,
+            cfm_method="basic_cfm",
+        )
+        mx.eval(out)
+
+    eager_ms = median_ms(
+        eager,
+        warmup=args.warmup,
+        iterations=args.iterations,
+        sync=lambda: mx.eval(mx.array(0)),
+    )
+
+    wrapper.compile_sample(
+        time_steps=1,
+        decode_to_audio=True,
+        cfm_method="basic_cfm",
+    )
+
+    def compiled():
+        out = wrapper.sample(
+            cond=cond,
+            noise=noise,
+            time_steps=1,
+            decode_to_audio=True,
+            cfm_method="basic_cfm",
+        )
+        mx.eval(out)
+
+    compiled_ms = median_ms(
+        compiled,
+        warmup=args.warmup,
+        iterations=args.iterations,
+        sync=lambda: mx.eval(mx.array(0)),
+    )
+    return eager_ms, compiled_ms
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dim", type=int, default=1024)
@@ -153,6 +229,11 @@ def main():
     print(f"midpoint path torch-{device}: {torch_midpoint_ms:.2f} ms")
     print(f"midpoint path mlx: {mlx_midpoint_ms:.2f} ms")
     print(f"midpoint path speedup: {torch_midpoint_ms / mlx_midpoint_ms:.2f}x")
+
+    eager_ms, compiled_ms = benchmark_mlx_sample_path(args)
+    print(f"mlx sample+decode eager: {eager_ms:.2f} ms")
+    print(f"mlx sample+decode compiled: {compiled_ms:.2f} ms")
+    print(f"mlx sample+decode compile speedup: {eager_ms / compiled_ms:.2f}x")
 
 
 if __name__ == "__main__":
