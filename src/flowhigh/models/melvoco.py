@@ -27,7 +27,8 @@ class MelVoco(nn.Module):
         hop_length=480,
         vocoder="bigvgan",
         vocoder_config='./vocoder_config.json',
-        vocoder_path=None
+        vocoder_path=None,
+        device=None,
     ):
         super().__init__()
         self.log = log
@@ -41,7 +42,7 @@ class MelVoco(nn.Module):
 
         if vocoder == 'bigvgan':
             self.vocoder_name = vocoder
-            self.vocoder = init_bigvgan(vocoder_config, vocoder_path, vocoder_freeze=True)
+            self.vocoder = init_bigvgan(vocoder_config, vocoder_path, vocoder_freeze=True, device=device)
         else:
             raise ValueError("unsuitable vocoder name")
 
@@ -119,4 +120,3 @@ class MelVoco(nn.Module):
 
         if self.vocoder_name == 'bigvgan':
             return self.vocoder.forward(mel)
-

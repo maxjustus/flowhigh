@@ -45,7 +45,7 @@ class FlowHighSR(ConditionalFlowMatcherWrapper):
             cond_drop_prob=cond_drop_prob,
         )
         self.upsampling_method = upsampling_method
-        self.postproc = PostProcessing(0)
+        self.postproc = PostProcessing(self.device)
         # self.device = device
 
     @torch.no_grad()
@@ -69,7 +69,7 @@ class FlowHighSR(ConditionalFlowMatcherWrapper):
             cond /= np.max(np.abs(cond))
             if isinstance(cond, np.ndarray):
                 cond = torch.tensor(cond).unsqueeze(0)
-            cond = cond.to(torch.device('cuda' if torch.cuda.is_available() else 'cpu')) # [1, T]
+            cond = cond.to(self.device) # [1, T]
 
         elif self.upsampling_method == 'librosa':
             # audio, sr = librosa.load(wav_file, sr=None, mono=True)
@@ -77,7 +77,7 @@ class FlowHighSR(ConditionalFlowMatcherWrapper):
             cond /= np.max(np.abs(cond))
             if isinstance(cond, np.ndarray):
                 cond = torch.tensor(cond).unsqueeze(0)
-            cond = cond.to(torch.device('cuda' if torch.cuda.is_available() else 'cpu')) # [1, T]
+            cond = cond.to(self.device) # [1, T]
 
         # Audio must be in torch.Tensor from now on
         if isinstance(cond, np.ndarray):
@@ -112,6 +112,7 @@ class FlowHighSR(ConditionalFlowMatcherWrapper):
         voc = MelVoco(
             vocoder_config=ckpt_dir / "bigvgan_48khz_256band.json",
             vocoder_path=ckpt_dir / "bigvgan_48khz_256band.pt",
+            device=device,
         )
 
         SR_generator = FLowHigh(
@@ -119,7 +120,7 @@ class FlowHighSR(ConditionalFlowMatcherWrapper):
             audio_enc_dec = voc,
             depth =2, # args.n_layers,
         )
-        SR_generator = SR_generator.cuda().eval()
+        SR_generator = SR_generator.to(device).eval()
 
         cfm_wrapper=cls(
             flowhigh=SR_generator,
@@ -133,7 +134,7 @@ class FlowHighSR(ConditionalFlowMatcherWrapper):
             map_location=device
         )
         cfm_wrapper.load_state_dict(model_checkpoint['model']) # dict_keys(['model', 'optim', 'scheduler'])
-        cfm_wrapper = cfm_wrapper.cuda().eval()
+        cfm_wrapper = cfm_wrapper.to(device).eval()
         return cfm_wrapper
 
     @classmethod

@@ -292,7 +292,7 @@ class FLowHigh(nn.Module):
                     exit()
                     weight[cutoff_bins:] = high_weight
 
-                weight = weight.unsqueeze(1).expand(batch, seq_len, n_mels).cuda()
+                weight = weight.unsqueeze(1).expand(batch, seq_len, n_mels).to(x.device)
                 mse_loss = F.mse_loss(x, target, reduction='none')
                 weighted_mse_loss = mse_loss * weight
                 mean_loss = weighted_mse_loss.mean()
